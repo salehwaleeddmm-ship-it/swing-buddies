@@ -20,7 +20,7 @@ function push(p,r,boxes){ // move a sphere out of boxes, return contact normal o
   }
   return n;
 }
-function newState(){return{rig:[0,0,0],vel:[0,0,0],hands:[null,null],wasPushing:false}}
+function newState(){return{rig:[0,0,0],vel:[0,0,0],hands:[null,null],wasPushing:false,recent:[]}}
 // head and ctrl are positions relative to the rig. Returns hand world positions.
 function step(S,head,ctrl,boxes,dt){
   const move=[0,0,0];let planted=0;const out=[];
@@ -37,10 +37,15 @@ function step(S,head,ctrl,boxes,dt){
   });
   if(planted){
     for(let i=0;i<3;i++){const m=move[i]/planted;S.rig[i]+=m;S.vel[i]=S.vel[i]*.6+(m/dt)*.4}
+    S.recent.push(move.map(m=>m/planted/dt));if(S.recent.length>10)S.recent.shift();
     S.wasPushing=true;
   }else{
-    if(S.wasPushing){const s=Math.hypot(...S.vel),k=s>.4?Math.min(1.2,6.5/s):1;S.vel=S.vel.map(v=>v*k);S.wasPushing=false}
-    S.vel[1]-=9.8*dt;
+    if(S.wasPushing){
+      const top=S.recent.slice().sort((a,b)=>Math.hypot(...b)-Math.hypot(...a)).slice(0,3);
+      if(top.length){const v=[0,1,2].map(i=>top.reduce((t,x)=>t+x[i],0)/top.length),s=Math.hypot(...v);
+        if(s>.8){const k=Math.min(1.5,7.5/s);S.vel=v.map(x=>x*k)}}
+      S.recent=[];S.wasPushing=false}
+    S.vel[1]-=8*dt;
     for(let i=0;i<3;i++)S.rig[i]+=S.vel[i]*dt;
   }
   // head and body cannot pass through things
@@ -74,7 +79,7 @@ const boxes=[];
 function block(x,y,z,w,h,d,color,solid=true){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),toon(color));m.position.set(x,y,z);scene.add(m);
   if(solid)boxes.push({min:[x-w/2,y-h/2,z-d/2],max:[x+w/2,y+h/2,z+d/2]});return m}
 block(0,-.5,0,30,1,30,0x74c365);
-for(const s of [-1,1]){block(s*15,2,0,1,6,31,0x6d5a48);block(0,2,s*15,31,6,1,0x6d5a48)}
+for(const s of [-1,1]){block(s*15,4,0,1,10,31,0x6d5a48);block(0,4,s*15,31,10,1,0x6d5a48)}
 for(const [x,z,h] of [[-6,-6,5],[6,-5,4],[-8,4,4.5],[7,7,5],[0,-10,6],[-3,9,4],[11,-1,5],[-11,-10,4],[10,-11,4.5]]){
   block(x,h/2,z,.9,h,.9,0x8a5a32);block(x,h+.6,z,3,1.2,3,0x3f9e4d);block(x,h+1.6,z,1.8,.8,1.8,0x52b85c)}
 for(const [x,z,w,h] of [[3,-3,1.5,.6],[4.3,-3.6,1.2,1.2],[5.4,-4.4,1,1.8],[-5,-1,2,.8],[-6.2,-2.4,1.4,1.6],[2,5,2.5,.5],[-1,-6,1.2,1],[9,3,2,1.4]])
@@ -98,21 +103,27 @@ function creature(color){
   for(let i=0;i<p.count;i++)p.setZ(i,Math.sqrt(.25*.25-p.getX(i)**2-p.getY(i)**2));
   const face=new THREE.Mesh(fg,new THREE.MeshBasicMaterial({map:faces[0],transparent:true,depthWrite:false}));flip.add(face);
   const hands=[0,1].map(()=>{const h=new THREE.Group();g.add(h);ball(skin,.09,h);for(const i of [-1,0,1])ball(skin,.038,h,i*.055,-.015,-.085);
-    const arm=new THREE.Mesh(new THREE.CylinderGeometry(.05,.065,1,12),fur);g.add(arm);return{h,arm}});
-  const up=new THREE.Vector3(0,1,0),sh=new THREE.Vector3(),d=new THREE.Vector3();
+    const seg=(r1,r2)=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(r1,r2,1,12),fur);g.add(m);return m};
+    const upper=seg(.058,.072),fore=seg(.05,.058),elbow=ball(fur,.066,g);return{h,upper,fore,elbow}});
+  const up=new THREE.Vector3(0,1,0),sh=new THREE.Vector3(),d=new THREE.Vector3(),pole=new THREE.Vector3();
+  const between=(m,a,b)=>{d.subVectors(b,a);const L=d.length()||.001;m.position.copy(a).addScaledVector(d,.5);m.scale.y=L;m.quaternion.setFromUnitVectors(up,d.divideScalar(L))};
   return{g,head,body,
     pose(headPos,quat,handPos,talking){
       head.position.copy(headPos);head.quaternion.copy(quat);
       const yaw=new THREE.Euler().setFromQuaternion(quat,'YXZ').y;
       body.position.set(headPos.x,headPos.y-.43,headPos.z);body.rotation.y=yaw;
-      hands.forEach((a,i)=>{const t=handPos[i];a.h.visible=a.arm.visible=!!t;if(!t)return;
-        a.h.position.copy(t);a.h.rotation.y=yaw;
-        sh.set((i?1:-1)*.23,.08,0).applyAxisAngle(up,yaw).add(body.position);
-        d.subVectors(t,sh);const L=d.length()||.001;a.arm.position.copy(sh).addScaledVector(d,.5);a.arm.scale.y=L;a.arm.quaternion.setFromUnitVectors(up,d.divideScalar(L))});
+      hands.forEach((a,i)=>{const t=handPos[i];a.h.visible=a.upper.visible=a.fore.visible=a.elbow.visible=!!t;if(!t)return;
+        a.h.position.copy(t);a.h.rotation.y=yaw;const side=i?1:-1;
+        sh.set(side*.23,.06,.05).applyAxisAngle(up,yaw).add(body.position);
+        // two-bone arm: the elbow bends out and back
+        const L=sh.distanceTo(t)||.001,bone=.36,bend=Math.sqrt(Math.max(0,bone*bone-L*L/4));
+        d.subVectors(t,sh).divideScalar(L);pole.set(side*.8,-.2,.6).applyAxisAngle(up,yaw);pole.addScaledVector(d,-pole.dot(d)).normalize();
+        a.elbow.position.addVectors(sh,t).multiplyScalar(.5).addScaledVector(pole,bend);
+        between(a.upper,sh,a.elbow.position);between(a.fore,a.elbow.position,t)});
       face.material.map=faces[talking?1:0];
     }};
 }
-const me=creature(0xf28c28);me.head.visible=false; // you only see your body and hands
+const me=creature(0xf28c28);me.head.visible=false;me.body.visible=false; // you only see your own arms and hands
 const mirror=creature(0xf28c28),bot=creature(0x8b5cf6);
 
 // ---- sign ----
