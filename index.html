@@ -6,7 +6,7 @@ p{margin:0;background:#fff;padding:8px 12px;border-radius:8px;text-align:center;
 <div id="menu"><p style="font-size:32px;font-weight:800">Swing Buddies</p><p id="msg">1. Turn the mic on. 2. Enter VR. Clear some space around you first.</p><div class="row"><button id="mic">Turn mic on</button><button id="vr" disabled>Checking for VR</button></div></div>
 <script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
 <script>// Hand-push movement against boxes {min:[x,y,z],max:[x,y,z]}. Plain arrays so it can be tested.
-const HR=.12;
+const HR=.13;
 function push(p,r,boxes){ // move a sphere out of boxes, return contact normal or null
   let n=null;
   for(const b of boxes){
@@ -21,7 +21,7 @@ function push(p,r,boxes){ // move a sphere out of boxes, return contact normal o
   return n;
 }
 function pushN(p,r,boxes){let n=null;for(let k=0;k<3;k++){const m=push(p,r,boxes);if(!m)break;n=m}return n}
-function newState(){return{rig:[0,0,0],vel:[0,0,0],hands:[null,null],wasPushing:false,recent:[],last:[null,null]}}
+function newState(){return{rig:[0,0,0],vel:[0,0,0],hands:[null,null],wasPushing:false,recent:[],last:[null,null],sink:0,gd:0}}
 // head and ctrl are positions relative to the rig. Returns hand world positions.
 function step(S,head,ctrl,boxes,dt){
   const move=[0,0,0];let planted=0;const out=[];
@@ -31,7 +31,11 @@ function step(S,head,ctrl,boxes,dt){
     let h=S.hands[k];
     if(h){const d=[0,1,2].map(i=>h.a[i]-w[i]);
       if(d[0]*h.n[0]+d[1]*h.n[1]+d[2]*h.n[2]<-.015||Math.hypot(...d)>.9) h=S.hands[k]=null;
-      else{for(let i=0;i<3;i++)move[i]+=d[i];planted++;out.push(h.a.slice());return}}
+      else{
+        if(h.n[1]>.6){for(let i=0;i<3;i++)move[i]+=d[i]} // ground: grips, so you can run
+        else{const dn=d[0]*h.n[0]+d[1]*h.n[1]+d[2]*h.n[2]; // wall or tree: only pushes you away, hand slides
+          for(let i=0;i<3;i++){move[i]+=h.n[i]*dn;h.a[i]=w[i]+h.n[i]*dn}}
+        planted++;out.push(h.a.slice());return}}
     const st=S.last[k]||w,dist=Math.hypot(w[0]-st[0],w[1]-st[1],w[2]-st[2]),N=Math.max(1,Math.min(24,Math.ceil(dist/.05)));
     let p=w.slice(),n=null;
     for(let s=1;s<=N;s++){const c=[0,1,2].map(i=>st[i]+(w[i]-st[i])*s/N);const m=pushN(c,HR,boxes);if(m){p=c;n=m;break}}
@@ -40,10 +44,14 @@ function step(S,head,ctrl,boxes,dt){
   });
   S.last=out.map(o=>o&&o.slice());
   if(planted){
-    for(let i=0;i<3;i++){const m=move[i]/planted;S.rig[i]+=m;S.vel[i]=S.vel[i]*.6+(m/dt)*.4}
-    S.recent.push(move.map(m=>m/planted/dt));if(S.recent.length>10)S.recent.shift();
+    const supported=S.hands.some(h=>h&&h.n[1]>.6),g0=S.gd||0;
+    for(let i=0;i<3;i++){const m=move[i]/planted;S.rig[i]+=m;S.vel[i]=S.vel[i]*.6+((i===1?m+g0:m)/dt)*.4}
+    S.recent.push(move.map((m,i)=>(i===1?m/planted+g0:m/planted)/dt));if(S.recent.length>10)S.recent.shift();
+    // on a wall or tree there is nothing to stand on, so you slide down
+    S.sink=supported?0:Math.min((S.sink||0)+9.8*dt,6);S.gd=-S.sink*dt;S.rig[1]+=S.gd;
     S.wasPushing=true;
   }else{
+    S.sink=0;S.gd=0;
     if(S.wasPushing){
       const top=S.recent.slice().sort((a,b)=>Math.hypot(...b)-Math.hypot(...a)).slice(0,3);
       if(top.length){const v=[0,1,2].map(i=>top.reduce((t,x)=>t+x[i],0)/top.length),s=Math.hypot(...v);
@@ -63,7 +71,26 @@ function step(S,head,ctrl,boxes,dt){
   }
   return out;
 }
-if(typeof module!=='undefined')module.exports={push,pushN,newState,step};
+// ---- bot path-finding on a 0.5 m grid (obstacles taller than 0.9 m block it) ----
+const GN=60,GC=.5,GO=-15;
+function buildGrid(boxes){const g=new Uint8Array(GN*GN);
+  for(const b of boxes){if(b.max[1]<=.9)continue;
+    for(let cz=0;cz<GN;cz++)for(let cx=0;cx<GN;cx++){const x0=GO+cx*GC,z0=GO+cz*GC;
+      if(x0+GC>b.min[0]-.45&&x0<b.max[0]+.45&&z0+GC>b.min[2]-.45&&z0<b.max[2]+.45)g[cz*GN+cx]=1}}
+  return g}
+function botPath(grid,from,to,flee){
+  const ci=p=>Math.max(0,Math.min(GN-1,Math.floor((p-GO)/GC))),s=ci(from.z)*GN+ci(from.x);
+  const dist=new Int16Array(GN*GN).fill(-1),prev=new Int32Array(GN*GN).fill(-1),q=[s];dist[s]=0;let best=s,bs=Infinity;
+  for(let qi=0;qi<q.length;qi++){const c=q[qi],cx=c%GN,cz=(c/GN)|0;
+    const d=Math.hypot(GO+(cx+.5)*GC-to.x,GO+(cz+.5)*GC-to.z),sc=flee?-d:d;if(sc<bs){bs=sc;best=c}
+    if(flee&&dist[c]>=14)continue;
+    for(const [ax,az] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]){
+      const nx=cx+ax,nz=cz+az;if(nx<0||nz<0||nx>=GN||nz>=GN)continue;const n=nz*GN+nx;
+      if(dist[n]>=0||grid[n])continue;if(ax&&az&&(grid[cz*GN+nx]||grid[nz*GN+cx]))continue;
+      dist[n]=dist[c]+1;prev[n]=c;q.push(n)}}
+  const path=[];for(let c=best;c!==-1;c=prev[c])path.push([GO+((c%GN)+.5)*GC,GO+(((c/GN)|0)+.5)*GC]);
+  return path.reverse()}
+if(typeof module!=='undefined')module.exports={push,pushN,newState,step,buildGrid,botPath};
 </script>
 <script>const $=id=>document.getElementById(id);
 const renderer=new THREE.WebGLRenderer({antialias:true});
@@ -106,18 +133,28 @@ function creature(color){
   const fg=new THREE.PlaneGeometry(.37,.258,20,20),p=fg.attributes.position;
   for(let i=0;i<p.count;i++)p.setZ(i,Math.sqrt(.25*.25-p.getX(i)**2-p.getY(i)**2));
   const face=new THREE.Mesh(fg,new THREE.MeshBasicMaterial({map:faces[0],transparent:true,depthWrite:false}));flip.add(face);
-  const hands=[0,1].map(()=>{const h=new THREE.Group();g.add(h);ball(skin,.09,h);for(const i of [-1,0,1])ball(skin,.038,h,i*.055,-.015,-.085);
+  const hands=[0,1].map(hi=>{const h=new THREE.Group();g.add(h);
+    // sideways hand: fingers point forward, thumb on top, palm faces the middle
+    const palm=ball(skin,.07,h,0,0,-.015);palm.scale.set(.6,1,1.0);
+    const fingers=[];
+    const bone=(parent,len,r)=>{const geo=new THREE.CapsuleGeometry(r,len,4,10);geo.rotateX(-Math.PI/2);geo.translate(0,0,-len/2);const m=new THREE.Mesh(geo,skin);parent.add(m);return m};
+    const finger=(y,z,l1,l2,r,k,base,m1,m2,tilt=0)=>{const j1=new THREE.Group();j1.position.set(0,y,z);j1.rotation.x=tilt;h.add(j1);bone(j1,l1,r);
+      const j2=new THREE.Group();j2.position.z=-l1;j1.add(j2);bone(j2,l2,r*.9);fingers.push({j1,j2,k,b:base,m1,m2})};
+    [[.042,0],[.014,0],[-.014,-.004],[-.042,-.01]].forEach(([y,dz],i)=>finger(y,-.068+dz,.036-i*.002,.03,.016,i?1:0,.1,1.25,1.4));
+    finger(.07,-.02,.036,.03,.019,2,.15,.9,.9,.45);
     const seg=(r1,r2)=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(r1,r2,1,12),fur);g.add(m);return m};
-    const upper=seg(.058,.072),fore=seg(.05,.058),elbow=ball(fur,.066,g);return{h,upper,fore,elbow}});
+    const upper=seg(.058,.072),fore=seg(.05,.058),elbow=ball(fur,.066,g);return{h,upper,fore,elbow,fingers,cv:[.1,.1,.1]}});
   const up=new THREE.Vector3(0,1,0),sh=new THREE.Vector3(),d=new THREE.Vector3(),pole=new THREE.Vector3();
   const between=(m,a,b)=>{d.subVectors(b,a);const L=d.length()||.001;m.position.copy(a).addScaledVector(d,.5);m.scale.y=L;m.quaternion.setFromUnitVectors(up,d.divideScalar(L))};
   return{g,head,body,
-    pose(headPos,quat,handPos,talking,hq){
+    pose(headPos,quat,handPos,talking,hq,fc){
       head.position.copy(headPos);head.quaternion.copy(quat);
       const yaw=new THREE.Euler().setFromQuaternion(quat,'YXZ').y;
       body.position.set(headPos.x,headPos.y-.43,headPos.z);body.rotation.y=yaw;
       hands.forEach((a,i)=>{const t=handPos[i];a.h.visible=a.upper.visible=a.fore.visible=a.elbow.visible=!!t;if(!t)return;
         a.h.position.copy(t);if(hq&&hq[i])a.h.quaternion.copy(hq[i]);else a.h.rotation.set(0,yaw,0);const side=i?1:-1;
+        {const f=fc&&fc[i]||[.1,.1,.1],c=a.cv;for(let z=0;z<3;z++)c[z]+=(f[z]-c[z])*.45;
+         for(const fi of a.fingers){const cc=fi.k===0?c[0]:fi.k===2?c[2]:c[1];fi.j1.rotation.y=side*(fi.b+cc*fi.m1);fi.j2.rotation.y=side*cc*fi.m2}}
         sh.set(side*.23,.06,.05).applyAxisAngle(up,yaw).add(body.position);
         // two-bone arm: the elbow bends out and back
         const L=sh.distanceTo(t)||.001,bone=.36,bend=Math.sqrt(Math.max(0,bone*bone-L*L/4));
@@ -157,13 +194,13 @@ const grips=[0,1].map(i=>{const g=renderer.xr.getControllerGrip(i);rig.add(g);g.
 
 // ---- game loop ----
 let S=newState();
-const botPos=new THREE.Vector3(5,.55,-8);let youIt=false,safe=4,round=0,turned=false,last=0;
+const botPos=new THREE.Vector3(5,.55,-8);let youIt=false,safe=4,round=0,turned=false,last=0,bside=1,btime=0,bpath=[],btp=0;const bgrid=buildGrid(boxes);const bref=new THREE.Vector3(5,.55,-8);
 const headW=new THREE.Vector3(),q=new THREE.Quaternion(),v=new THREE.Vector3();
 renderer.setAnimationLoop(t=>{
   const dt=Math.min((t-last)/1000||.016,1/30);last=t;
   if(analyser){analyser.getByteTimeDomainData(buf);let s=0;for(const x of buf)s+=(x-128)**2;if(Math.sqrt(s/buf.length)>6)openUntil=t+160}
   const talking=t<openUntil,playing=renderer.xr.isPresenting;
-  let handW=[null,null],hq=[null,null];
+  let handW=[null,null],hq=[null,null],fc=[null,null];
   if(playing){
     const xrCam=renderer.xr.getCamera();
     // head position and controllers, relative to the rig origin (rotation applied)
@@ -171,6 +208,7 @@ renderer.setAnimationLoop(t=>{
     const ctrl=[null,null];
     for(const [gi,g] of grips.entries()){const src=g.userData.src;if(!src||!g.visible)continue;const k=src.handedness==='left'?0:1;
       ctrl[k]=g.position.clone().applyQuaternion(rig.quaternion).toArray();hq[k]=rig.quaternion.clone().multiply(rays[gi].quaternion);
+      {const b=src.gamepad&&src.gamepad.buttons||[],gr=b[1]?b[1].value:0;fc[k]=[b[0]?b[0].value:0,gr,[3,4,5].some(j=>b[j]&&(b[j].touched||b[j].pressed))?0:gr]}
       if(k===1&&src.gamepad){const x=src.gamepad.axes[2]||0;
         if(Math.abs(x)>.7&&!turned){turned=true;const a=-Math.sign(x)*Math.PI/4,before=head.clone();
           rig.rotateOnWorldAxis(new THREE.Vector3(0,1,0),a);const after=cam.position.clone().applyQuaternion(rig.quaternion);
@@ -186,23 +224,33 @@ renderer.setAnimationLoop(t=>{
     const a=t/9000;cam.position.set(Math.sin(a)*7,3.2,Math.cos(a)*7);cam.lookAt(0,.8,-2);
     headW.set(0,.75,0);q.identity();handW=[new THREE.Vector3(-.4,.2,-.25),new THREE.Vector3(.4,.2,-.25)];
   }
-  me.g.visible=true;me.pose(headW,q,handW,talking,hq);
+  me.g.visible=true;me.pose(headW,q,handW,talking,hq,fc);
 
   // mirror friend: your pose reflected across the plane z = -2
   const m=p=>p&&new THREE.Vector3(p.x,p.y,-4-p.z);
   const e=new THREE.Euler().setFromQuaternion(q,'YXZ'),mq=new THREE.Quaternion().setFromEuler(new THREE.Euler(e.x,Math.PI-e.y,-e.z,'YXZ'));
-  mirror.pose(m(headW),mq,[m(handW[1]),m(handW[0])],talking,[1,0].map(i=>hq[i]&&new THREE.Quaternion(-hq[i].x,-hq[i].y,hq[i].z,hq[i].w)));
+  mirror.pose(m(headW),mq,[m(handW[1]),m(handW[0])],talking,[1,0].map(i=>hq[i]&&new THREE.Quaternion(-hq[i].x,-hq[i].y,hq[i].z,hq[i].w)),[1,0].map(i=>fc[i]));
 
   // tag bot
   safe=Math.max(0,safe-dt);
   if(playing){
     v.set(headW.x-botPos.x,0,headW.z-botPos.z);const dist=v.length();v.normalize();
+    btp-=dt;if(btp<=0){btp=.3;bpath=botPath(bgrid,{x:botPos.x,z:botPos.z},{x:headW.x,z:headW.z},youIt)}
     if(youIt)v.negate();
-    if(safe===0||youIt){const speed=youIt?2.1:1.9,p=botPos.toArray();p[0]+=v.x*speed*dt;p[2]+=v.z*speed*dt;
-      const before=p.slice();const n=push(p,.4,boxes.slice(1));
-      // climb over whatever is in the way, then drop back down
-      if(n&&n[1]<.7){p[0]=before[0]-v.x*speed*dt;p[2]=before[2]-v.z*speed*dt;p[1]+=2.5*dt}
-      else if(!n){const d=p.slice();d[1]-=2*dt;if(!push(d,.4,boxes))p[1]=d[1]}
+    if(safe===0||youIt){const wp=bpath.find(w=>Math.hypot(w[0]-botPos.x,w[1]-botPos.z)>.45);
+      if(wp&&(youIt||dist>1.2))v.set(wp[0]-botPos.x,0,wp[1]-botPos.z).normalize()}
+    if(safe===0||youIt){const speed=youIt?2.1:1.9,p=botPos.toArray(),solids=boxes.slice(1),dx=v.x*speed*dt,dz=v.z*speed*dt;
+      const c=[p[0]+dx,p[1],p[2]+dz],n=pushN(c,.4,solids);
+      if(!n)p[0]=c[0],p[2]=c[2];
+      else{
+        const hi=[p[0]+dx,p[1]+.9,p[2]+dz];
+        if(!pushN(hi.slice(),.4,solids)){p[0]=hi[0];p[1]=hi[1];p[2]=hi[2]} // low rock: step up onto it
+        else{ // trunk or wall: slide around it
+          let tx=v.x,tz=v.z;const dot=tx*n[0]+tz*n[2];tx-=dot*n[0];tz-=dot*n[2];let L=Math.hypot(tx,tz);
+          if(L<.4){tx=-n[2]*bside;tz=n[0]*bside;L=1}
+          const c2=[p[0]+tx/L*speed*dt,p[1],p[2]+tz/L*speed*dt];pushN(c2,.4,solids);p[0]=c2[0];p[2]=c2[2]}}
+      btime+=dt;if(btime>.6){if(botPos.distanceTo(bref)<.25)bside=-bside;bref.copy(botPos);btime=0}
+      const d=p.slice();d[1]-=6*dt;pushN(d,.4,boxes);p[1]=d[1];
       p[0]=Math.max(-14,Math.min(14,p[0]));p[2]=Math.max(-14,Math.min(14,p[2]));botPos.set(...p)}
     const near=youIt?handW.some(h=>h&&h.distanceTo(botPos)<.5):dist<.65&&Math.abs(headW.y-botPos.y-.4)<1;
     if(near&&safe===0){youIt=!youIt;safe=3;round++}
