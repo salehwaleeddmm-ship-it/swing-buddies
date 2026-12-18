@@ -30,21 +30,23 @@ function step(S,head,ctrl,boxes,dt){
     if(!w){S.hands[k]=null;out.push(null);return}
     let h=S.hands[k];
     if(h){const d=[0,1,2].map(i=>h.a[i]-w[i]);
-      if(d[0]*h.n[0]+d[1]*h.n[1]+d[2]*h.n[2]<-.015||Math.hypot(...d)>.9) h=S.hands[k]=null;
+      if(d[0]*h.n[0]+d[1]*h.n[1]+d[2]*h.n[2]<-.006||Math.hypot(...d)>.9) h=S.hands[k]=null;
       else{
-        if(h.n[1]>.6){for(let i=0;i<3;i++)move[i]+=d[i]} // ground: grips, so you can run
-        else{const dn=d[0]*h.n[0]+d[1]*h.n[1]+d[2]*h.n[2]; // wall or tree: only pushes you away, hand slides
-          for(let i=0;i<3;i++){move[i]+=h.n[i]*dn;h.a[i]=w[i]+h.n[i]*dn}}
+        h.t=(h.t||0)+dt;
+        const dn=d[0]*h.n[0]+d[1]*h.n[1]+d[2]*h.n[2],floor=h.n[1]>.6,grab=!floor&&h.t<.3;
+        const f=floor?.5:(grab?1:0); // floor: light grip so you can still jump; wall or tree: full grab for 0.3 s, then you slide
+        for(let i=0;i<3;i++)move[i]+=h.n[i]*dn+f*(d[i]-h.n[i]*dn);
+        if(!floor&&!grab)for(let i=0;i<3;i++)h.a[i]=w[i]+h.n[i]*dn;
         planted++;out.push(h.a.slice());return}}
     const st=S.last[k]||w,dist=Math.hypot(w[0]-st[0],w[1]-st[1],w[2]-st[2]),N=Math.max(1,Math.min(24,Math.ceil(dist/.05)));
     let p=w.slice(),n=null;
     for(let s=1;s<=N;s++){const c=[0,1,2].map(i=>st[i]+(w[i]-st[i])*s/N);const m=pushN(c,HR,boxes);if(m){p=c;n=m;break}}
-    if(n){S.hands[k]={a:p,n};for(let i=0;i<3;i++)move[i]+=p[i]-w[i];planted++}
+    if(n){S.hands[k]={a:p,n,t:0};for(let i=0;i<3;i++)move[i]+=p[i]-w[i];planted++}
     out.push(p);
   });
   S.last=out.map(o=>o&&o.slice());
   if(planted){
-    const supported=S.hands.some(h=>h&&h.n[1]>.6),g0=S.gd||0;
+    const supported=S.hands.some(h=>h&&(h.n[1]>.6||h.t<.3)),g0=S.gd||0;
     for(let i=0;i<3;i++){const m=move[i]/planted;S.rig[i]+=m;S.vel[i]=S.vel[i]*.6+((i===1?m+g0:m)/dt)*.4}
     S.recent.push(move.map((m,i)=>(i===1?m/planted+g0:m/planted)/dt));if(S.recent.length>10)S.recent.shift();
     // on a wall or tree there is nothing to stand on, so you slide down
@@ -140,7 +142,7 @@ function creature(color){
     const bone=(parent,len,r)=>{const geo=new THREE.CapsuleGeometry(r,len,4,10);geo.rotateX(-Math.PI/2);geo.translate(0,0,-len/2);const m=new THREE.Mesh(geo,skin);parent.add(m);return m};
     const finger=(y,z,l1,l2,r,k,base,m1,m2,tilt=0)=>{const j1=new THREE.Group();j1.position.set(0,y,z);j1.rotation.x=tilt;h.add(j1);bone(j1,l1,r);
       const j2=new THREE.Group();j2.position.z=-l1;j1.add(j2);bone(j2,l2,r*.9);fingers.push({j1,j2,k,b:base,m1,m2})};
-    [[.042,0],[.014,0],[-.014,-.004],[-.042,-.01]].forEach(([y,dz],i)=>finger(y,-.068+dz,.036-i*.002,.03,.016,i?1:0,.1,1.25,1.4));
+    [[.036,0],[0,0],[-.036,-.006]].forEach(([y,dz],i)=>finger(y,-.068+dz,.038-i*.002,.032,.02,i?1:0,.1,1.25,1.4));
     finger(.07,-.02,.036,.03,.019,2,.15,.9,.9,.45);
     const seg=(r1,r2)=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(r1,r2,1,12),fur);g.add(m);return m};
     const upper=seg(.058,.072),fore=seg(.05,.058),elbow=ball(fur,.066,g);return{h,upper,fore,elbow,fingers,cv:[.1,.1,.1]}});
